@@ -1,0 +1,3 @@
+A527 channel marker - do not delete
+This FAT32 partition is read by /boot/boot-custom.sh on the device.
+Files here can be updated from Windows at any time without touching p3/p5.

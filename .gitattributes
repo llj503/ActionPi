@@ -1,0 +1,10 @@
+# Shell scripts MUST stay LF - the handheld refuses CRLF shebangs
+*.sh text eol=lf
+*.py text eol=lf
+*.patch text eol=lf
+*.c   text eol=lf
+*.cfg text eol=lf
+*.conf text eol=lf
+*.keys text eol=lf
+*.md  text eol=lf
+*.gitignore text eol=lf

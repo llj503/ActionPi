@@ -1,0 +1,33 @@
+# Large binaries / images (never commit)
+*.img
+*.img.gz
+*.gz
+*.xz
+*.tar.xz
+*.squashfs
+*.bin
+*.ko
+*.so
+*.o
+*.a
+*.raw
+*.bmp
+*.png
+*.jpg
+*.jpeg
+*.zip
+*.7z
+*.vdi
+*.vmdk
+
+# Compiled tools
+/wifi/8723ds.ko
+/tools/vkver
+/tools/dumpfb
+
+# Logs / transient state
+*.log
+*.bak
+*.swp
+__pycache__/
+*.pyc
