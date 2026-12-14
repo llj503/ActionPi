@@ -18,6 +18,7 @@
 | `channel/` | 交付给设备的 channel 文件 | `extra.sh` · `p5_boot_custom.sh` |
 | `archive/` | 从 live DTB 提取的面板/板级 DTS | `panel-t41.dts` |
 | `azahar/` | 3DS 模拟器 Azahar Qt 移植：设备脚本、崩溃加固补丁、取证 shim | `docs/README_AZAHAR.md`（移植+崩溃修复档案）· `device/azahar-qt-launch.sh` · `patches/patch_round4.py` |
+| Knulli rootfs | `/` 是内存 overlay，重启丢失；官方 `knulli-save-overlay` 写回持久化 | `docs/README_KNULLI_OVERLAY.md`（512MB、验证流程、与 custom.sh 关系）|
 | `tools/` | 同期诊断、嗅探、备份工具 | `boot_forensics.py` · `collect_bootchain.py` · `backup_system.py` |
 
 ## 快速路径
