@@ -17,6 +17,7 @@
 | `bootfiles/` | boot 分区配置 | `batocera-boot.conf` · `extlinux.conf` |
 | `channel/` | 交付给设备的 channel 文件 | `extra.sh` · `p5_boot_custom.sh` |
 | `archive/` | 从 live DTB 提取的面板/板级 DTS | `panel-t41.dts` |
+| `azahar/` | 3DS 模拟器 Azahar Qt 移植：设备脚本、崩溃加固补丁、取证 shim | `docs/README_AZAHAR.md`（移植+崩溃修复档案）· `device/azahar-qt-launch.sh` · `patches/patch_round4.py` |
 | `tools/` | 同期诊断、嗅探、备份工具 | `boot_forensics.py` · `collect_bootchain.py` · `backup_system.py` |
 
 ## 快速路径
@@ -25,6 +26,7 @@
 2. **查坑** `docs/PROJECT.md` — 分区布局、U-Boot 约束、已知不可行项
 3. **校验** `docs/MANIFEST.md` — 母本镜像与各分区的 md5
 4. **复现构建** `build/` 下脚本（脚本内路径硬编码到原工作区 `a527-port/v44`，需按实际路径调整）
+5. **3DS 模拟器** `docs/README_AZAHAR.md` — Azahar Qt 移植、Vulkan/输入/OSD 适配与游戏内崩溃修复
 
 ## 关键结论
 
