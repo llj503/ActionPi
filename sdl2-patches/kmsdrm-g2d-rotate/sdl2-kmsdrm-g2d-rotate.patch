@@ -37,7 +37,7 @@ index 82e73bf..ad39ffd 100644
  SDL_KMSDRM_SYM(int,gbm_bo_write,(struct gbm_bo *bo, const void *buf, size_t count))
  SDL_KMSDRM_SYM(struct gbm_device *,gbm_bo_get_device,(struct gbm_bo *bo))
 diff --git a/src/video/kmsdrm/SDL_kmsdrmvideo.c b/src/video/kmsdrm/SDL_kmsdrmvideo.c
-index c0fc106..9a615bd 100644
+index c0fc106..bf7abe2 100644
 --- a/src/video/kmsdrm/SDL_kmsdrmvideo.c
 +++ b/src/video/kmsdrm/SDL_kmsdrmvideo.c
 @@ -51,6 +51,9 @@
@@ -71,7 +71,7 @@ index c0fc106..9a615bd 100644
  static int get_driindex(void)
  {
      int available = -ENOENT;
-@@ -409,6 +426,155 @@ KMSDRM_FBInfo *KMSDRM_FBFromBO(_THIS, struct gbm_bo *bo)
+@@ -409,6 +426,200 @@ KMSDRM_FBInfo *KMSDRM_FBFromBO(_THIS, struct gbm_bo *bo)
      return fb_info;
  }
  
@@ -81,7 +81,8 @@ index c0fc106..9a615bd 100644
 +/* ------------------------------------------------------------------------ */
 +
 +/* Rotate an ARGB8888 frame with the Allwinner G2D engine (G2D_CMD_BITBLT_H,
-+   g2d_blt_h 2.0 interface, dma-buf fds). No CPU touching of pixels. */
++   g2d_blt_h 2.0 interface, dma-buf fds) into one of two scanout BOs, then
++   present with drmModePageFlip() so G2D never writes the BO being scanned out. */
 +static void KMSDRM_G2DSetImage(g2d_image_enh *im, int fd, int w, int h)
 +{
 +    SDL_zero(*im);
@@ -104,9 +105,9 @@ index c0fc106..9a615bd 100644
 +    SDL_VideoData *viddata = (SDL_VideoData *)_this->driverdata;
 +    uint32_t w = (uint32_t)dispdata->mode.hdisplay;
 +    uint32_t h = (uint32_t)dispdata->mode.vdisplay;
-+    KMSDRM_FBInfo *fb;
++    int i;
 +
-+    if (dispdata->rot_bo && dispdata->rot_w == (int)w && dispdata->rot_h == (int)h) {
++    if (dispdata->rot_bo[0] && dispdata->rot_w == (int)w && dispdata->rot_h == (int)h) {
 +        return 0;
 +    }
 +    KMSDRM_RotationDestroyScanout(_this, dispdata);
@@ -114,39 +115,51 @@ index c0fc106..9a615bd 100644
 +    if (!KMSDRM_gbm_bo_create || !KMSDRM_gbm_bo_get_fd) {
 +        return SDL_SetError("KMSDRM rotation: gbm_bo_create/get_fd symbols missing");
 +    }
-+    dispdata->rot_bo = KMSDRM_gbm_bo_create(viddata->gbm_dev, w, h, GBM_FORMAT_ARGB8888,
-+                                            GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
-+    if (!dispdata->rot_bo) {
-+        return SDL_SetError("KMSDRM rotation: could not create scanout BO");
++    for (i = 0; i < 2; i++) {
++        KMSDRM_FBInfo *fb;
++        dispdata->rot_bo[i] = KMSDRM_gbm_bo_create(viddata->gbm_dev, w, h, GBM_FORMAT_ARGB8888,
++                                                   GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING | GBM_BO_USE_LINEAR);
++        if (!dispdata->rot_bo[i]) {
++            KMSDRM_RotationDestroyScanout(_this, dispdata);
++            return SDL_SetError("KMSDRM rotation: could not create scanout BO %d", i);
++        }
++        dispdata->rot_fd[i] = KMSDRM_gbm_bo_get_fd(dispdata->rot_bo[i]);
++        if (dispdata->rot_fd[i] < 0) {
++            KMSDRM_RotationDestroyScanout(_this, dispdata);
++            return SDL_SetError("KMSDRM rotation: could not export scanout BO %d as dma-buf", i);
++        }
++        fb = KMSDRM_FBFromBO(_this, dispdata->rot_bo[i]);
++        if (!fb) {
++            KMSDRM_RotationDestroyScanout(_this, dispdata);
++            return SDL_SetError("KMSDRM rotation: could not create FB for scanout BO %d", i);
++        }
++        dispdata->rot_fb[i] = fb;
 +    }
-+    dispdata->rot_fd = KMSDRM_gbm_bo_get_fd(dispdata->rot_bo);
-+    if (dispdata->rot_fd < 0) {
-+        KMSDRM_RotationDestroyScanout(_this, dispdata);
-+        return SDL_SetError("KMSDRM rotation: could not export scanout BO as dma-buf");
-+    }
-+    fb = KMSDRM_FBFromBO(_this, dispdata->rot_bo);
-+    if (!fb) {
-+        KMSDRM_RotationDestroyScanout(_this, dispdata);
-+        return SDL_SetError("KMSDRM rotation: could not create FB for scanout BO");
-+    }
-+    dispdata->rot_fb = fb;
++    dispdata->rot_cur = -1;
 +    dispdata->rot_w = (int)w;
 +    dispdata->rot_h = (int)h;
-+    SDL_Log("KMSDRM rotation: scanout BO %ux%u fd=%d fb=%u (G2D)", w, h, dispdata->rot_fd, fb->fb_id);
++    SDL_Log("KMSDRM rotation: scanout BOx2 %ux%u fd=%d/%d fb=%u/%u (G2D, double-buffered)",
++            w, h, dispdata->rot_fd[0], dispdata->rot_fd[1],
++            ((KMSDRM_FBInfo *)dispdata->rot_fb[0])->fb_id,
++            ((KMSDRM_FBInfo *)dispdata->rot_fb[1])->fb_id);
 +    return 0;
 +}
 +
 +void KMSDRM_RotationDestroyScanout(_THIS, SDL_DisplayData *dispdata)
 +{
++    int i;
 +    (void)_this;
-+    if (dispdata->rot_bo) {
-+        if (KMSDRM_gbm_bo_destroy) {
-+            KMSDRM_gbm_bo_destroy(dispdata->rot_bo); /* frees FB via user_data destroy callback */
++    for (i = 0; i < 2; i++) {
++        if (dispdata->rot_bo[i]) {
++            if (KMSDRM_gbm_bo_destroy) {
++                KMSDRM_gbm_bo_destroy(dispdata->rot_bo[i]); /* frees FB via user_data destroy callback */
++            }
 +        }
++        dispdata->rot_bo[i] = NULL;
++        dispdata->rot_fd[i] = -1;
++        dispdata->rot_fb[i] = NULL;
 +    }
-+    dispdata->rot_bo = NULL;
-+    dispdata->rot_fd = -1;
-+    dispdata->rot_fb = NULL;
++    dispdata->rot_cur = -1;
 +    dispdata->rot_w = 0;
 +    dispdata->rot_h = 0;
 +}
@@ -159,7 +172,7 @@ index c0fc106..9a615bd 100644
 +    KMSDRM_FBInfo *fb;
 +    struct gbm_bo *bo;
 +    g2d_blt_h blit;
-+    int sw, sh, dw, dh, sfd, ret;
++    int sw, sh, dw, dh, sfd, back, ret;
 +
 +    if (KMSDRM_RotationEnsureScanout(_this, dispdata) < 0) {
 +        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "KMSDRM rotation: scanout setup failed: %s", SDL_GetError());
@@ -192,6 +205,8 @@ index c0fc106..9a615bd 100644
 +        dw = sw;
 +        dh = sh;
 +    }
++    /* Write into the scanout BO that is NOT currently being displayed. */
++    back = (dispdata->rot_cur == 0) ? 1 : 0;
 +    SDL_zero(blit);
 +    if (KMSDRM_rotation == 90) {
 +        blit.flag_h = G2D_ROT_90;
@@ -201,7 +216,7 @@ index c0fc106..9a615bd 100644
 +        blit.flag_h = G2D_ROT_270;
 +    }
 +    KMSDRM_G2DSetImage(&blit.src_image_h, sfd, sw, sh);
-+    KMSDRM_G2DSetImage(&blit.dst_image_h, dispdata->rot_fd, dw, dh);
++    KMSDRM_G2DSetImage(&blit.dst_image_h, dispdata->rot_fd[back], dw, dh);
 +    ret = ioctl(viddata->g2d_fd, G2D_CMD_BITBLT_H, &blit);
 +    close(sfd);
 +    if (ret < 0) {
@@ -211,23 +226,53 @@ index c0fc106..9a615bd 100644
 +    }
 +    KMSDRM_gbm_surface_release_buffer(windata->gs, bo);
 +
-+    fb = (KMSDRM_FBInfo *)dispdata->rot_fb;
++    fb = (KMSDRM_FBInfo *)dispdata->rot_fb[back];
 +    if (!fb) {
 +        return SDL_FALSE;
 +    }
-+    ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd, dispdata->crtc->crtc_id, fb->fb_id, 0, 0,
-+                                &dispdata->connector->connector_id, 1, &dispdata->mode);
++
++    if (dispdata->rot_cur < 0) {
++        /* First present: plain modeset with the freshly rotated BO. */
++        ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd, dispdata->crtc->crtc_id, fb->fb_id, 0, 0,
++                                    &dispdata->connector->connector_id, 1, &dispdata->mode);
++        if (ret) {
++            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "KMSDRM rotation: drmModeSetCrtc failed: %d", ret);
++            return SDL_FALSE;
++        }
++        dispdata->rot_cur = back;
++        return SDL_TRUE;
++    }
++
++    /* Page-flip to the fresh back BO and wait for it to land (vblank event).
++       After the flip completes the other BO is free to be reused as back. */
++    windata->waiting_for_flip = SDL_TRUE;
++    ret = KMSDRM_drmModePageFlip(viddata->drm_fd, dispdata->crtc->crtc_id, fb->fb_id,
++                                 DRM_MODE_PAGE_FLIP_EVENT, &windata->waiting_for_flip);
 +    if (ret) {
-+        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "KMSDRM rotation: drmModeSetCrtc failed: %d", ret);
++        SDL_LogError(SDL_LOG_CATEGORY_VIDEO,
++                     "KMSDRM rotation: drmModePageFlip failed: %d (fallback drmModeSetCrtc)", ret);
++        windata->waiting_for_flip = SDL_FALSE;
++        ret = KMSDRM_drmModeSetCrtc(viddata->drm_fd, dispdata->crtc->crtc_id, fb->fb_id, 0, 0,
++                                    &dispdata->connector->connector_id, 1, &dispdata->mode);
++        if (ret) {
++            SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "KMSDRM rotation: fallback drmModeSetCrtc failed: %d", ret);
++            return SDL_FALSE;
++        }
++        dispdata->rot_cur = back;
++        return SDL_TRUE;
++    }
++    if (!KMSDRM_WaitPageflip(_this, windata)) {
++        SDL_LogError(SDL_LOG_CATEGORY_VIDEO, "KMSDRM rotation: KMSDRM_WaitPageflip failed");
 +        return SDL_FALSE;
 +    }
++    dispdata->rot_cur = back;
 +    return SDL_TRUE;
 +}
 +
  static void KMSDRM_FlipHandler(int fd, unsigned int frame, unsigned int sec, unsigned int usec, void *data)
  {
      *((SDL_bool *)data) = SDL_FALSE;
-@@ -899,8 +1065,13 @@ static void KMSDRM_AddDisplay(_THIS, drmModeConnector *connector, drmModeRes *re
+@@ -899,8 +1110,13 @@ static void KMSDRM_AddDisplay(_THIS, drmModeConnector *connector, drmModeRes *re
      modedata->mode_index = mode_index;
  
      display.driverdata = dispdata;
@@ -243,7 +288,7 @@ index c0fc106..9a615bd 100644
      display.desktop_mode.refresh_rate = dispdata->mode.vrefresh;
      display.desktop_mode.format = SDL_PIXELFORMAT_ARGB8888;
      display.desktop_mode.driverdata = modedata;
-@@ -1146,6 +1317,10 @@ static void KMSDRM_DestroySurfaces(_THIS, SDL_Window *window)
+@@ -1146,6 +1362,10 @@ static void KMSDRM_DestroySurfaces(_THIS, SDL_Window *window)
          KMSDRM_gbm_surface_destroy(windata->gs);
          windata->gs = NULL;
      }
@@ -254,7 +299,7 @@ index c0fc106..9a615bd 100644
  }
  
  static void KMSDRM_GetModeToSet(SDL_Window *window, drmModeModeInfo *out_mode)
-@@ -1182,7 +1357,11 @@ static void KMSDRM_DirtySurfaces(SDL_Window *window)
+@@ -1182,7 +1402,11 @@ static void KMSDRM_DirtySurfaces(SDL_Window *window)
         or SetWindowFullscreen, send a fake event for now since the actual
         recreation is deferred */
      KMSDRM_GetModeToSet(window, &mode);
@@ -267,7 +312,7 @@ index c0fc106..9a615bd 100644
  }
  
  /* This determines the size of the fb, which comes from the GBM surface
-@@ -1217,14 +1396,21 @@ int KMSDRM_CreateSurfaces(_THIS, SDL_Window *window)
+@@ -1217,14 +1441,21 @@ int KMSDRM_CreateSurfaces(_THIS, SDL_Window *window)
         mode that's set in sync with what SDL_video.c thinks is set */
      KMSDRM_GetModeToSet(window, &dispdata->mode);
  
@@ -294,7 +339,7 @@ index c0fc106..9a615bd 100644
  
      if (!windata->gs) {
          return SDL_SetError("Could not create GBM surface");
-@@ -1246,8 +1432,17 @@ int KMSDRM_CreateSurfaces(_THIS, SDL_Window *window)
+@@ -1246,8 +1477,17 @@ int KMSDRM_CreateSurfaces(_THIS, SDL_Window *window)
      egl_context = (EGLContext)SDL_GL_GetCurrentContext();
      ret = SDL_EGL_MakeCurrent(_this, windata->egl_surface, egl_context);
  
@@ -314,7 +359,7 @@ index c0fc106..9a615bd 100644
  
      windata->egl_surface_dirty = SDL_FALSE;
  
-@@ -1303,6 +1498,19 @@ int KMSDRM_VideoInit(_THIS)
+@@ -1303,6 +1543,19 @@ int KMSDRM_VideoInit(_THIS)
      SDL_VideoData *viddata = ((SDL_VideoData *)_this->driverdata);
      SDL_LogDebug(SDL_LOG_CATEGORY_VIDEO, "KMSDRM_VideoInit()");
  
@@ -334,7 +379,7 @@ index c0fc106..9a615bd 100644
      viddata->video_init = SDL_FALSE;
      viddata->gbm_init = SDL_FALSE;
  
-@@ -1332,6 +1540,11 @@ void KMSDRM_VideoQuit(_THIS)
+@@ -1332,6 +1585,11 @@ void KMSDRM_VideoQuit(_THIS)
  {
      SDL_VideoData *viddata = ((SDL_VideoData *)_this->driverdata);
  
@@ -346,7 +391,7 @@ index c0fc106..9a615bd 100644
      KMSDRM_DeinitDisplays(_this);
  
  #ifdef SDL_INPUT_LINUXEV
-@@ -1364,8 +1577,13 @@ void KMSDRM_GetDisplayModes(_THIS, SDL_VideoDisplay *display)
+@@ -1364,8 +1622,13 @@ void KMSDRM_GetDisplayModes(_THIS, SDL_VideoDisplay *display)
              modedata->mode_index = i;
          }
  
@@ -363,7 +408,7 @@ index c0fc106..9a615bd 100644
          mode.format = SDL_PIXELFORMAT_ARGB8888;
          mode.driverdata = modedata;
 diff --git a/src/video/kmsdrm/SDL_kmsdrmvideo.h b/src/video/kmsdrm/SDL_kmsdrmvideo.h
-index e5c3e34..7911230 100644
+index e5c3e34..9041247 100644
 --- a/src/video/kmsdrm/SDL_kmsdrmvideo.h
 +++ b/src/video/kmsdrm/SDL_kmsdrmvideo.h
 @@ -79,6 +79,7 @@ typedef struct SDL_VideoData
@@ -374,21 +419,22 @@ index e5c3e34..7911230 100644
  
      SDL_bool video_init;             /* Has VideoInit succeeded? */
      SDL_bool vulkan_mode;            /* Are we in Vulkan mode? One VK window is enough to be. */
-@@ -119,6 +120,13 @@ typedef struct SDL_DisplayData
+@@ -119,6 +120,14 @@ typedef struct SDL_DisplayData
      uint64_t cursor_w, cursor_h;
  
      SDL_bool default_cursor_init;
 +
 +    /* Rotation support (SDL_KMSDRM_ROTATE=90|180|270):
 +       linear GBM BO at the physical mode size used as rotated scanout buffer */
-+    struct gbm_bo *rot_bo;
-+    int rot_fd;   /* dma-buf fd of rot_bo (G2D destination) */
-+    void *rot_fb; /* KMSDRM_FBInfo * */
++    struct gbm_bo *rot_bo[2]; /* double-buffered scanout BOs (G2D destinations) */
++    int rot_fd[2];            /* their dma-buf fds */
++    void *rot_fb[2];          /* KMSDRM_FBInfo * for each */
++    int rot_cur;              /* index of the BO currently scanned out (-1 = none) */
 +    int rot_w, rot_h;
  } SDL_DisplayData;
  
  typedef struct SDL_WindowData
-@@ -192,6 +200,12 @@ int KMSDRM_GLES_GetSwapInterval(_THIS);
+@@ -192,6 +201,12 @@ int KMSDRM_GLES_GetSwapInterval(_THIS);
  int KMSDRM_GLES_SwapWindow(_THIS, SDL_Window *window);
  void KMSDRM_GLES_DeleteContext(_THIS, SDL_GLContext context);
  
